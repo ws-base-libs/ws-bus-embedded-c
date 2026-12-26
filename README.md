@@ -50,3 +50,7 @@ cmake --build build && ctest --test-dir build --output-on-failure
 - Without `lock` / `unlock` the bus is single-context only: concurrent use corrupts queues silently.
 - `ws_bus_init()`, `ws_bus_subscribe()` and `ws_bus_register_command()` are not locked: finish them before starting tasks or ISRs.
 - A command-only queue passes a non-NULL `filters` pointer with `filter_count = 0`; a wildcard event queue passes `filters = NULL` and `filter_count = 0`.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).
