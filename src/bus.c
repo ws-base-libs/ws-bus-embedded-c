@@ -16,6 +16,18 @@ static bool s_queue_ready(const ws_queue_t *queue)
     return (queue != NULL) && queue->attached;
 }
 
+static uint32_t s_lock(ws_bus_lock_fn_t lock)
+{
+    return (lock != NULL) ? lock() : 0u;
+}
+
+static void s_unlock(ws_bus_unlock_fn_t unlock, uint32_t state)
+{
+    if (unlock != NULL) {
+        unlock(state);
+    }
+}
+
 static bool s_queue_attached_to(const ws_bus_t *bus, const ws_queue_t *queue)
 {
     for (uint16_t i = 0u; i < bus->subscriber_count; i++) {
@@ -61,6 +73,7 @@ static ws_bus_error_t s_queue_push(ws_queue_t *queue, const ws_msg_header_t *hea
     }
 
     WS_BUS_ENTER_CRITICAL();
+    const uint32_t lock_state = s_lock(queue->lock);
 
     if (queue->count == queue->depth) {
         switch (queue->overflow) {
@@ -69,10 +82,12 @@ static ws_bus_error_t s_queue_push(ws_queue_t *queue, const ws_msg_header_t *hea
             queue->count = (uint16_t)(queue->count - 1u);
             break;
         case WS_OVERFLOW_DROP_NEWEST:
+            s_unlock(queue->unlock, lock_state);
             WS_BUS_EXIT_CRITICAL();
             return WS_ERR_OK(ws_bus_error_t);
         case WS_OVERFLOW_REJECT:
         default:
+            s_unlock(queue->unlock, lock_state);
             WS_BUS_EXIT_CRITICAL();
             return WS_ERR(ws_bus_error_t, WS_BUS_REJECTED, WS_SEVERITY_RECOVERABLE,
                           "queue full (WS_OVERFLOW_REJECT)", "ws_bus.push");
@@ -93,6 +108,7 @@ static ws_bus_error_t s_queue_push(ws_queue_t *queue, const ws_msg_header_t *hea
         queue->pending_work = true;
     }
 
+    s_unlock(queue->unlock, lock_state);
     WS_BUS_EXIT_CRITICAL();
     return WS_ERR_OK(ws_bus_error_t);
 }
@@ -142,9 +158,10 @@ ws_bus_error_t ws_bus_init(ws_bus_t *bus, const ws_bus_cfg_t *cfg)
     (void)memset(bus, 0, sizeof(*bus));
 
     if (cfg == NULL || cfg->now_us == NULL || cfg->max_subscribers == 0u ||
-        cfg->max_subscribers > WS_BUS_MAX_SUBSCRIBERS) {
+        cfg->max_subscribers > WS_BUS_MAX_SUBSCRIBERS ||
+        (cfg->lock == NULL) != (cfg->unlock == NULL)) {
         return WS_ERR(ws_bus_error_t, WS_BUS_BAD_CONFIG, WS_SEVERITY_FATAL,
-                      "invalid bus config (now_us or max_subscribers)", "ws_bus.init");
+                      "invalid bus config (now_us, max_subscribers, or lock pair)", "ws_bus.init");
     }
 
     bus->cfg = cfg;
@@ -188,6 +205,8 @@ ws_bus_error_t ws_bus_subscribe(ws_bus_t *bus, const ws_queue_cfg_t *qcfg, ws_qu
     out_queue->payload_size = qcfg->payload_size;
     out_queue->overflow = qcfg->overflow;
     out_queue->storage = *qcfg->storage;
+    out_queue->lock = bus->cfg->lock;
+    out_queue->unlock = bus->cfg->unlock;
     out_queue->attached = true;
     out_queue->head = 0u;
     out_queue->count = 0u;
@@ -246,18 +265,18 @@ ws_bus_error_t ws_bus_dispatch(ws_bus_t *bus)
     bool promoted = false;
     for (uint16_t s = 0u; s < bus->subscriber_count; s++) {
         ws_queue_t *sub = bus->subscribers[s];
-        if (sub->pending_work) {
-            WS_BUS_ENTER_CRITICAL();
-            for (uint16_t i = 0u; i < sub->count; i++) {
-                const uint16_t idx = (uint16_t)((sub->head + i) % sub->depth);
-                if (!sub->storage.dispatched[idx]) {
-                    sub->storage.dispatched[idx] = true;
-                    promoted = true;
-                }
+        WS_BUS_ENTER_CRITICAL();
+        const uint32_t lock_state = s_lock(bus->cfg->lock);
+        for (uint16_t i = 0u; sub->pending_work && i < sub->count; i++) {
+            const uint16_t idx = (uint16_t)((sub->head + i) % sub->depth);
+            if (!sub->storage.dispatched[idx]) {
+                sub->storage.dispatched[idx] = true;
+                promoted = true;
             }
-            sub->pending_work = false;
-            WS_BUS_EXIT_CRITICAL();
         }
+        sub->pending_work = false;
+        s_unlock(bus->cfg->unlock, lock_state);
+        WS_BUS_EXIT_CRITICAL();
     }
 
     if (!promoted) {
@@ -276,8 +295,10 @@ ws_bus_error_t ws_bus_receive(ws_queue_t *queue, ws_msg_header_t *out_header, vo
     }
 
     WS_BUS_ENTER_CRITICAL();
+    const uint32_t lock_state = s_lock(queue->lock);
 
     if (queue->count == 0u) {
+        s_unlock(queue->unlock, lock_state);
         WS_BUS_EXIT_CRITICAL();
         return WS_ERR(ws_bus_error_t, WS_BUS_EMPTY, WS_SEVERITY_RECOVERABLE, "queue empty",
                       "ws_bus.receive");
@@ -285,6 +306,7 @@ ws_bus_error_t ws_bus_receive(ws_queue_t *queue, ws_msg_header_t *out_header, vo
 
     const uint16_t head = queue->head;
     if (!queue->storage.dispatched[head]) {
+        s_unlock(queue->unlock, lock_state);
         WS_BUS_EXIT_CRITICAL();
         return WS_ERR(ws_bus_error_t, WS_BUS_EMPTY, WS_SEVERITY_RECOVERABLE,
                       "oldest message still ISR-deferred", "ws_bus.receive");
@@ -292,6 +314,7 @@ ws_bus_error_t ws_bus_receive(ws_queue_t *queue, ws_msg_header_t *out_header, vo
 
     const uint16_t len = queue->storage.payload_lens[head];
     if (len > 0u && (out_payload == NULL || out_cap < len)) {
+        s_unlock(queue->unlock, lock_state);
         WS_BUS_EXIT_CRITICAL();
         return WS_ERR(ws_bus_error_t, WS_BUS_BUFFER_TOO_SMALL, WS_SEVERITY_RECOVERABLE,
                       "caller payload buffer too small", "ws_bus.receive");
@@ -310,6 +333,7 @@ ws_bus_error_t ws_bus_receive(ws_queue_t *queue, ws_msg_header_t *out_header, vo
     queue->head = (uint16_t)((queue->head + 1u) % queue->depth);
     queue->count = (uint16_t)(queue->count - 1u);
 
+    s_unlock(queue->unlock, lock_state);
     WS_BUS_EXIT_CRITICAL();
     return WS_ERR_OK(ws_bus_error_t);
 }
@@ -320,12 +344,15 @@ uint32_t ws_bus_next_correlation(ws_bus_t *bus)
         return 0u;
     }
 
+    const bool ready = s_bus_ready(bus);
     WS_BUS_ENTER_CRITICAL();
+    const uint32_t lock_state = s_lock(ready ? bus->cfg->lock : NULL);
     bus->next_correlation_id += 1u;
     if (bus->next_correlation_id == 0u) {
         bus->next_correlation_id = 1u;
     }
     const uint32_t id = bus->next_correlation_id;
+    s_unlock(ready ? bus->cfg->unlock : NULL, lock_state);
     WS_BUS_EXIT_CRITICAL();
     return id;
 }
