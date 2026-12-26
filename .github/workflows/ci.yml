@@ -1,0 +1,25 @@
+name: ci
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
+      - uses: actions/checkout@v4
+        with:
+          repository: ws-base-libs/ws-error-embedded-c
+          ref: v0.1.0
+          path: ws-error
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+      - run: cmake -S src -B build -G Ninja -DWS_ERROR_DIR="$GITHUB_WORKSPACE/ws-error"
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure --no-tests=error
+

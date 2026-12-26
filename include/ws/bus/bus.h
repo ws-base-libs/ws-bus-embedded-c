@@ -37,7 +37,8 @@ extern "C" {
 #define WS_BUS_MAX_COMMANDS 32u
 #endif
 
-/* Optional critical-section hooks (no-ops by default; define to platform IRQ mask). */
+/* Compile-time critical-section hooks (no-ops by default). Prefer ws_bus_cfg_t::lock / unlock,
+ * which need no special build flags and nest correctly. */
 #ifndef WS_BUS_ENTER_CRITICAL
 #define WS_BUS_ENTER_CRITICAL() ((void)0)
 #endif
@@ -117,6 +118,11 @@ typedef struct {
     const ws_queue_storage_t *storage; /**< Caller-owned static storage (must outlive queue). */
 } ws_queue_cfg_t;
 
+/** @brief Enter a critical section and return the state to restore (nestable, ISR-safe). */
+typedef uint32_t (*ws_bus_lock_fn_t)(void);
+/** @brief Leave a critical section, restoring the state returned by the matching lock. */
+typedef void (*ws_bus_unlock_fn_t)(uint32_t state);
+
 typedef struct {
     const char *const *filters;
     uint16_t filter_count;
@@ -128,6 +134,8 @@ typedef struct {
     uint16_t head;
     uint16_t count;
     volatile bool pending_work;
+    ws_bus_lock_fn_t lock; /**< Copied from the bus config at subscribe time. */
+    ws_bus_unlock_fn_t unlock;
 } ws_queue_t;
 
 /* ---------------------------------------------------------------------------
@@ -142,6 +150,15 @@ typedef struct {
 typedef struct {
     uint16_t max_subscribers; /**< 1 .. WS_BUS_MAX_SUBSCRIBERS. */
     uint64_t (*now_us)(void); /**< Injected 64-bit ISR-safe monotonic time source. */
+    /**
+     * Optional critical-section hooks: set both, or leave both NULL.
+     *
+     * REQUIRED as soon as an ISR or a second task touches the bus. NULL is only
+     * correct when every call comes from one context. The lock must also exclude
+     * the ISRs that publish (e.g. ws_irq_save / ws_irq_restore from a ws-hal lib).
+     */
+    ws_bus_lock_fn_t lock;
+    ws_bus_unlock_fn_t unlock;
 } ws_bus_cfg_t;
 
 typedef struct {

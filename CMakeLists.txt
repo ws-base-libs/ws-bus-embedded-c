@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 # ws-bus-embedded-c — static-allocation pub/sub message bus for embedded C.
 project(ws-bus-embedded-c
-    VERSION 0.1.0
+    VERSION 0.2.0
     DESCRIPTION "Static-allocation pub/sub message bus for embedded C firmware (ws-bus-embedded-c)"
     LANGUAGES C)
 
@@ -47,6 +47,14 @@ if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         target_link_libraries(bus_test PRIVATE ws-bus-embedded-c)
         target_compile_options(bus_test PRIVATE ${WS_BUS_WARNING_FLAGS})
         add_test(NAME bus_test COMMAND bus_test)
+        set_tests_properties(bus_test PROPERTIES TIMEOUT 10)
+
+        find_package(Threads REQUIRED)
+        add_executable(bus_thread_test tests/bus_thread_test.c)
+        target_link_libraries(bus_thread_test PRIVATE ws-bus-embedded-c Threads::Threads)
+        target_compile_options(bus_thread_test PRIVATE ${WS_BUS_WARNING_FLAGS})
+        add_test(NAME bus_thread_test COMMAND bus_thread_test)
+        set_tests_properties(bus_thread_test PROPERTIES TIMEOUT 60)
 
         add_executable(basic_bus_example examples/basic_bus.c)
         target_link_libraries(basic_bus_example PRIVATE ws-bus-embedded-c)

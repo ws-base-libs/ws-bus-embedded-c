@@ -33,7 +33,9 @@ Public header: `<ws/bus/bus.h>` (guard `WS_WS_BUS_BUS_H`).
 
 ## Config reference
 
-Compile-time maxima (override with `-D`): `WS_BUS_MAX_SUBSCRIBERS` (default 16), `WS_BUS_MAX_COMMANDS` (default 32). Optional critical-section macros: `WS_BUS_ENTER_CRITICAL()` / `WS_BUS_EXIT_CRITICAL()`.
+Compile-time maxima (override with `-D`): `WS_BUS_MAX_SUBSCRIBERS` (default 16), `WS_BUS_MAX_COMMANDS` (default 32). 
+
+Runtime locking: `ws_bus_cfg_t.lock` / `.unlock` (set both or neither). **Required as soon as an ISR or a second task uses the bus.** The hooks must nest and must also exclude publishing ISRs, e.g. `ws_irq_save` / `ws_irq_restore` from `<ws/hal/stm32f7/system.h>`. The older `WS_BUS_ENTER_CRITICAL()` / `WS_BUS_EXIT_CRITICAL()` build-time macros still work.
 
 ## Build & test (standalone)
 
@@ -45,5 +47,6 @@ cmake --build build && ctest --test-dir build --output-on-failure
 ## Quirks
 
 - `type` and `source` strings must reside in static storage (string literals) and outlive the bus.
-- Define `WS_BUS_ENTER_CRITICAL()`/`WS_BUS_EXIT_CRITICAL()` when an ISR and tasks share a queue or call `ws_bus_next_correlation()` concurrently.
+- Without `lock` / `unlock` the bus is single-context only: concurrent use corrupts queues silently.
+- `ws_bus_init()`, `ws_bus_subscribe()` and `ws_bus_register_command()` are not locked: finish them before starting tasks or ISRs.
 - A command-only queue passes a non-NULL `filters` pointer with `filter_count = 0`; a wildcard event queue passes `filters = NULL` and `filter_count = 0`.

@@ -221,11 +221,76 @@ static void test_commands_isr_and_correlation(void)
     check(ws_bus_next_correlation(&bus) == 1u, "correlation wraps past 0 to 1");
 }
 
+static uint32_t s_lock_depth = 0u;
+static uint32_t s_lock_calls = 0u;
+
+static uint32_t count_lock(void)
+{
+    s_lock_calls += 1u;
+    return s_lock_depth++;
+}
+
+static void count_unlock(uint32_t state)
+{
+    s_lock_depth = state;
+}
+
+/* Every path through the bus must take the injected lock and give it back. */
+static void test_injected_lock_is_balanced(void)
+{
+    static const ws_bus_cfg_t k_cfg = {
+        .max_subscribers = 4u,
+        .now_us = fake_now_us,
+        .lock = count_lock,
+        .unlock = count_unlock,
+    };
+    static const char *const k_filters[] = { "Ev" };
+    static const ws_overflow_t k_policies[] = { WS_OVERFLOW_DROP_OLDEST, WS_OVERFLOW_DROP_NEWEST,
+                                                WS_OVERFLOW_REJECT };
+    WS_BUS_QUEUE_STORAGE(s_store, 1u, 4u);
+    const ws_msg_header_t ev = { .type = "Ev" };
+    const uint32_t value = 5u;
+    ws_msg_header_t rh;
+    uint32_t out = 0u;
+    ws_bus_t bus;
+
+    ws_bus_cfg_t half = k_cfg;
+    half.unlock = NULL;
+    check(ws_bus_init(&bus, &half).code == WS_BUS_BAD_CONFIG, "lock without unlock rejected");
+    half = k_cfg;
+    half.lock = NULL;
+    check(ws_bus_init(&bus, &half).code == WS_BUS_BAD_CONFIG, "unlock without lock rejected");
+
+    for (size_t p = 0u; p < 3u; p++) {
+        ws_queue_t q = { 0 };
+        const ws_queue_cfg_t qcfg = { .depth = 1u,
+                                      .payload_size = 4u,
+                                      .overflow = k_policies[p],
+                                      .filters = k_filters,
+                                      .filter_count = 1u,
+                                      .storage = &s_store };
+        check(WS_OK(ws_bus_init(&bus, &k_cfg)) && WS_OK(ws_bus_subscribe(&bus, &qcfg, &q)),
+              "locked bus set up");
+        s_lock_calls = 0u;
+        (void)ws_bus_receive(&q, &rh, &out, 4u, NULL); /* empty */
+        (void)ws_bus_publish_from_isr(&bus, &ev, &value, 4u);
+        (void)ws_bus_receive(&q, &rh, &out, 4u, NULL); /* deferred */
+        (void)ws_bus_dispatch(&bus);
+        (void)ws_bus_publish(&bus, &ev, &value, 4u); /* overflow path */
+        (void)ws_bus_receive(&q, &rh, &out, 1u, NULL); /* buffer too small */
+        (void)ws_bus_receive(&q, &rh, &out, 4u, NULL); /* success */
+        (void)ws_bus_next_correlation(&bus);
+        check(s_lock_calls == 8u, "every operation took the lock once");
+        check(s_lock_depth == 0u, "every path released the lock");
+    }
+}
+
 int main(void)
 {
     test_init_validation();
     test_per_queue_sizing_and_filters();
     test_commands_isr_and_correlation();
+    test_injected_lock_is_balanced();
 
     printf("bus_test: %d checks, %d failures: %s\n", s_checks, s_failures,
            s_failures == 0 ? "PASS" : "FAIL");
